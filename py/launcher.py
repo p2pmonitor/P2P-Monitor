@@ -1,5 +1,5 @@
 """
-py/launcher.py — Safe Detuks client account launcher backend for P2P Monitor v3.1.0
+py/launcher.py — Safe Detuks client account launcher backend for P2P Monitor v3.2.0
 
 Owns all high-level account launch logic:
   - Preset lookup and command building
@@ -10,10 +10,12 @@ Owns all high-level account launch logic:
 
 Safety contract:
   - NEVER kills by generic process name (no "java.exe", no client-name wildcard)
-  - Only closes a process when its window title is 'BotClient - V… - <account>'
-    with the account matching EXACTLY (case-sensitive) — see
-    platform_ops.title_matches_account(). A client that has not logged in yet
-    ('BotClient - V…', no account) can never be targeted.
+  - Only closes a process that provably belongs to the account:
+      1. its window title is 'OsRift - V… - <account>' with the account matching
+         EXACTLY (case-sensitive) — platform_ops.title_matches_account(); or
+      2. no such window exists and the process was started on that account's own
+         home folder — close_unseen_client() (v3.2.0: a client that never
+         finished loading or never logged in has no window naming the account).
   - Ambiguous matches (multiple windows, or saved PID but no window) → refuse with explanation
   - Saved PID state is always validated/re-discovered before use; it is a cache, not truth
 
@@ -324,7 +326,7 @@ def migrate_preset(p: dict) -> dict:
 
       account            kept as-is (it becomes --jl-account; case-sensitive)
       script             kept (default 'P2P Master AI')
-      params             -> script_profile (--scriptArgs), default 'Default'
+      params             -> script_profile, default 'Default'
       proxy, mem, covert, nofresh, fresh, menu_manipulation, no_click_walk,
       world              dropped — DreamBot-only, no Detuks equivalent
       custom             dropped — it held DreamBot CLI flags that would be
@@ -362,13 +364,19 @@ def migrate_launcher_config(cfg: dict) -> int:
     return changed
 
 
-def build_command(launcher_path: str, preset: dict) -> list:
+def build_command(launcher_path: str, preset: dict,
+                  api_info_file: Optional[str] = None) -> list:
     """
     Build the Detuks launcher command (argv list) from a preset.
 
         <launcher> launch --jl-account <Account> [--software-rendering]
                    [--rl-properties <file>]
-                   -- --script <Script> --scriptArgs <Profile> [custom...]
+                   [--api-port 0 --api-info-file <file>]   (monitor launches only)
+                   [-- custom...]
+
+    The script and its profile are not part of the command (v3.2.0: the
+    client no longer starts a script before the account is logged in) — the
+    monitor starts it through the client's API, see py/client_api.py.
 
     <launcher> is the Detuks Client AppImage on Linux or launcher.exe on
     Windows — both take the same `launch` sub-command. Options before `--`
@@ -395,14 +403,10 @@ def build_command(launcher_path: str, preset: dict) -> list:
     if rl:
         cmd += ['--rl-properties', rl]
 
+    if api_info_file:      # client's local API, see py/client_api.py (v3.2.0)
+        cmd += ['--api-port', '0', '--api-info-file', api_info_file]
+
     client_args = []
-    script = (preset.get('script') or '').strip() or DEFAULT_SCRIPT
-    client_args += ['--script', script]
-
-    profile = (preset.get('script_profile') or '').strip()
-    if profile:
-        client_args += ['--scriptArgs', profile]
-
     custom = (preset.get('custom') or '').strip()
     if custom:
         try:
@@ -410,7 +414,8 @@ def build_command(launcher_path: str, preset: dict) -> list:
         except ValueError:
             client_args.append(custom)
 
-    cmd += ['--'] + client_args
+    if client_args:
+        cmd += ['--'] + client_args
     return cmd
 
 
@@ -631,7 +636,7 @@ def seed_home(cfg: dict, home: str, account: str = '', log_fn=None) -> str:
 
 
 def missing_profile_warning(cfg: dict, preset: dict) -> str:
-    """'' unless the preset's --scriptArgs profile is missing from its home."""
+    """'' unless the preset's script profile is missing from its home."""
     home = account_home(cfg, preset)
     prof = (preset.get('script_profile') or '').strip()
     if not home or not prof:
@@ -754,14 +759,18 @@ def _watch_launcher_exit(proc, account: str, log_fn) -> None:
     lines = _launcher_error_lines(text)
     msg = ' | '.join(lines) if lines else 'no output'
     write_debug_entry('launcher', {'account': account, 'exit_code': code, 'output_tail': lines})
+    if '--api-' in msg:
+        msg += ' — this Detuks client is too old for P2P Monitor, please update it.'
     if log_fn:
         log_fn(f'❌ [{account}] Launcher exited with code {code}: {msg}')
 
 
 def _spawn(cfg: dict, account: str, preset: dict, launcher: str, log_fn,
-           verb: str = 'Launching', debug_only: bool = False) -> int:
+           verb: str = 'Launching', debug_only: bool = False,
+           login_retry: bool = True) -> int:
     """Build the command (+ per-account home env), log it, spawn it.
-    Raises on failure (callers turn that into a LaunchResult)."""
+    Raises on failure (callers turn that into a LaunchResult).
+    login_retry: the client may be restarted once if auto login was off."""
     def _out(msg):
         if debug_only:
             write_debug_entry('launcher', {'account': account, 'msg': msg})
@@ -770,7 +779,6 @@ def _spawn(cfg: dict, account: str, preset: dict, launcher: str, log_fn,
         if log_fn:
             log_fn(msg)
 
-    cmd = build_command(launcher, preset)
     home = account_home(cfg, preset)
     if home:
         bad = validate_home(home)
@@ -783,8 +791,70 @@ def _spawn(cfg: dict, account: str, preset: dict, launcher: str, log_fn,
         warn = missing_profile_warning(cfg, preset)
         if warn and log_fn:
             log_fn(f'⚠ [{account}] {warn}')
+    if not home:
+        raise RuntimeError('no home folder for this account')
+
+    # The client's API logs the account in and starts the script (v3.2.0).
+    from py import client_api
+    info_file, token = client_api.prepare(home, account)
+    env = launch_env(home)
+    env[client_api.TOKEN_ENV] = token
+    cmd = build_command(launcher, preset, info_file)
     _out(f'🚀 [{account}] {verb}: {format_command(cmd, home)}')
-    return _popen(cmd, env=launch_env(home), account=account, log_fn=log_fn)
+    pid = _popen(cmd, env=env, account=account, log_fn=log_fn)
+
+    def _again():
+        time.sleep(10)     # same close→launch gap as a relaunch
+        if not client_api.is_current(account, token):
+            return         # launched again in the meantime
+        _spawn(cfg, account, preset, launcher, log_fn, 'Restarting', debug_only,
+               login_retry=False)
+
+    client_api.watch_launch(
+        account, info_file, token,
+        (preset.get('script') or '').strip() or DEFAULT_SCRIPT,
+        (preset.get('script_profile') or '').strip(), log=log_fn,
+        dbg=lambda m: write_debug_entry('client_api', {'account': account, 'msg': m}),
+        relaunch=_again if login_retry else None)
+    return pid
+
+
+def close_unseen_client(cfg: dict, account: str, log_fn=None) -> bool:
+    """
+    Close this account's client when it is running without a window that names
+    the account — it never finished loading (e.g. game servers down) or never
+    logged in. Without this, every relaunch attempt would open one more client
+    next to it. Returns True if something was closed.
+
+    Call only after the window lookup found nothing. Ownership is proven by
+    the account's own home folder (find_client_processes_by_home); refused if
+    two presets share that home.
+    """
+    preset = find_preset(cfg, account)
+    home = account_home(cfg, preset)
+    if not home:
+        return False
+    same = [p for p in list_presets(cfg)
+            if os.path.normcase(account_home(cfg, p) or '') == os.path.normcase(home)]
+    if len(same) != 1:
+        return False
+    from py.platform_ops import find_client_processes_by_home, terminate_process_tree
+    pids = find_client_processes_by_home(home)
+    if not pids:
+        return False
+    if log_fn:
+        log_fn(f'🔴 [{account}] Closing a client that never finished loading or logging in '
+               f'(found by the account\'s home folder).')
+    write_debug_entry('launcher', {'account': account, 'msg': 'closing unseen client', 'pids': pids})
+    _set_pid(account, None)
+    clear_account_window(account)
+    set_relaunch_suppress(account, duration_secs=300.0)
+    for pid in pids:
+        try:
+            terminate_process_tree(pid, timeout=10)
+        except Exception as exc:
+            write_debug_entry('launcher', {'account': account, 'msg': f'terminate {pid} raised: {exc}'})
+    return True
 
 
 def validate_launcher_path(cfg: dict) -> 'tuple[Optional[str], str]':
@@ -1259,6 +1329,8 @@ def relaunch_account(cfg: dict, account: str, log_fn=None,
         except Exception as exc:
             _dbg_log(f'⚠️ [{account}] Geometry capture failed: {exc} — '
                      f'position restore will be skipped after relaunch.')
+    elif close_unseen_client(cfg, account, log_fn):
+        time.sleep(safe_delay_seconds)
     else:
         # Fallback: saved PID
         from py.platform_ops import is_pid_running

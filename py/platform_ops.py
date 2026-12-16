@@ -238,42 +238,52 @@ def find_windows_for_pid_ex(pid):
             wids = [w for w in result.stdout.strip().split() if w]
             if not wids:
                 return [], f'no windows owned by PID {pid}'
-            matches = []
+            matches, titles = [], []
             for wid in wids:
                 try:
                     title = get_window_title(wid) or ''
                     if is_client_title(title):
                         matches.append(wid)
+                    elif title.strip():
+                        titles.append(title.strip())
                 except Exception:
                     pass
             if matches:
                 return matches, ''
-            return [], f'PID {pid} owns {len(wids)} window(s) but none titled BotClient'
+            return [], (f'PID {pid} owns {len(wids)} window(s) but none is a client window'
+                        + (f' (titles: {titles[:3]})' if titles else ''))
         else:
             wids = find_windows_for_pid(pid)
-            return (wids, '') if wids else ([], f'no visible BotClient window owned by PID {pid}')
+            return (wids, '') if wids else ([], f'no visible client window owned by PID {pid}')
     except Exception as e:
         return [], f'PID window lookup failed: {e}'
 
 
-# ── Client window titles (Detuks BotClient, v3.0.0) ────────────────────────────
+# ── Client window titles (Detuks client, v3.0.0) ───────────────────────────────
+# The Detuks client's window was called 'BotClient' until it was renamed to
+# 'OsRift' (v3.2.0). Both names are accepted, so clients that have not updated
+# yet keep working. If it is ever renamed again, add the name here — every
+# window lookup goes through this list.
 # Window titles seen over one client launch:
-#   'Old School Runescape'           — pre-loader window; never matched
-#   'BotClient - V1.2.3'             — client up, not logged in (no account yet)
-#   'BotClient - V1.2.3 - <Account>' — logged in; <Account> is the exact
-#                                      --jl-account display name, CASE-SENSITIVE,
-#                                      and does not change once the script loads
+#   'Old School Runescape'        — pre-loader window; never matched
+#   'OsRift - V1.2.3'             — client up, not logged in (no account yet)
+#   'OsRift - V1.2.3 - <Account>' — logged in; <Account> is the exact
+#                                   --jl-account display name, CASE-SENSITIVE,
+#                                   and does not change once the script loads
 # Every ownership decision (screenshot, relaunch close) goes through
 # title_matches_account(): exact, case-sensitive equality on the account
 # segment — never a substring, so 'Abc' can never match 'Abcd'.
-CLIENT_TITLE_MARKER = 'botclient'
+CLIENT_WINDOW_NAMES = ('OsRift', 'BotClient')
 _CLIENT_TITLE_RE = re.compile(
-    r'^\s*BotClient\s*-\s*V?([0-9][\w.\-]*)(?:\s+-\s+(.+?))?\s*$', re.IGNORECASE)
+    r'^\s*(?:' + '|'.join(re.escape(n) for n in CLIENT_WINDOW_NAMES) + r')'
+    r'\b[^-]{0,20}-\s*V?([0-9][\w.\-]*)(?:\s+-\s+(.+?))?\s*$', re.IGNORECASE)
 
 
 def is_client_title(title):
-    """True if title belongs to a bot client window (any account / none)."""
-    return CLIENT_TITLE_MARKER in (title or '').lower()
+    """True if title belongs to a client window (any account / none). The
+    whole title must have the client's format — a browser tab or chat window
+    that merely mentions the client's name is not a client (v3.2.0)."""
+    return parse_client_title(title) is not None
 
 
 def parse_client_title(title):
@@ -297,7 +307,7 @@ def title_matches_account(title, account):
 
 
 # The P2P Master AI configuration GUI ("P2P Master AI 0.82") is its own
-# top-level window, owned by the SAME process as the account's BotClient
+# top-level window, owned by the SAME process as the account's client
 # window. A GUI is always tied to its client through that PID (never by its
 # title alone): GUIs on another account's logged-in client are never used —
 # see paint.find_start_guis (v3.1.0 adds clients that have not logged in yet).
@@ -399,7 +409,7 @@ def list_script_gui_windows():
 
 
 def client_titles_for_pid(pid):
-    """BotClient window titles owned by pid (usually exactly one)."""
+    """Client window titles owned by pid (usually exactly one)."""
     return [t for _w, t in _list_windows_for_pid(pid) if is_client_title(t)]
 
 
@@ -433,7 +443,7 @@ def _find_window_ids_linux(name):
     The xdotool search itself is broad (case-insensitive substring) to
     collect candidates; ownership is then verified on each candidate's real
     title, read back via `xdotool getwindowname`, with title_matches_account()
-    — a BotClient title whose account segment equals 'name' exactly
+    — a client title whose account segment equals 'name' exactly
     (case-sensitive). A terminal or editor whose title merely mentions the
     account name can never be matched (and therefore never terminated). If
     the title read-back fails for a candidate, the candidate is dropped:
@@ -475,7 +485,7 @@ def _find_window_ids_linux_ex(name):
         if readback_failed:
             return [], (f'{len(wids)} candidate(s) found but title read-back '
                         f'failed/timed out for {readback_failed} (X busy?)')
-        return [], f'{len(wids)} candidate(s) found but none verified as BotClient+account'
+        return [], f'{len(wids)} candidate(s) found but none is this account\'s client window'
     except subprocess.TimeoutExpired:
         return [], 'window search timed out (X busy)'
     except FileNotFoundError:
@@ -486,9 +496,7 @@ def _find_window_ids_linux_ex(name):
 
 def list_client_window_titles():
     """Diagnostic helper: return [(window_id, title), ...] for every visible
-    window whose title contains 'botclient' (case-insensitive). Used only for
-    debug logging when relaunch ownership validation refuses — shows exactly
-    what the matcher could see at that moment. Never raises."""
+    client window (is_client_title), logged in or not. Never raises."""
     out = []
     try:
         if sys.platform == 'win32':
@@ -522,13 +530,16 @@ def list_client_window_titles():
             out = titles
         else:
             r = subprocess.run(
-                ['xdotool', 'search', '--name', _ci_regex_pattern(CLIENT_TITLE_MARKER)],
+                ['xdotool', 'search', '--name',
+                 '|'.join(_ci_regex_pattern(n) for n in CLIENT_WINDOW_NAMES)],
                 capture_output=True, text=True, timeout=5)
             for wid in r.stdout.strip().split():
                 try:
                     t = subprocess.run(['xdotool', 'getwindowname', wid],
                                        capture_output=True, text=True, timeout=5)
-                    out.append((wid, (t.stdout or '').strip()))
+                    t = (t.stdout or '').strip()
+                    if is_client_title(t):
+                        out.append((wid, t))
                 except Exception:
                     continue
     except Exception:
@@ -1896,7 +1907,7 @@ def is_pid_running(pid: int) -> bool:
 
 def find_windows_for_pid(pid: int) -> list:
     """
-    Return visible window IDs owned by the given PID whose title is a BotClient title.
+    Return visible window IDs owned by the given PID whose title is a client title.
 
     Linux:   xdotool search --pid <pid>, then filter by title via get_window_title()
     Windows: EnumWindows + GetWindowThreadProcessId, filter visible + title
@@ -1925,7 +1936,7 @@ def _find_windows_for_pid_linux(pid: int) -> list:
         wids = [w for w in result.stdout.strip().split() if w]
         if not wids:
             return []
-        # Filter: visible + BotClient title
+        # Filter: visible + client title
         matches = []
         for wid in wids:
             try:
@@ -2051,6 +2062,56 @@ def terminate_process_tree(pid: int, timeout: int = 10) -> None:
                 os.kill(pid, _signal.SIGKILL)
         except Exception:
             pass
+
+
+# Wine/Windows helper processes: they inherit a client's environment but may
+# serve other clients too — never closed.
+_INFRA_PROCESSES = ('wineserver', 'services.exe', 'winedevice.exe', 'plugplay.exe',
+                    'svchost.exe', 'explorer.exe', 'rpcss.exe', 'conhost.exe',
+                    'wineboot.exe', 'start.exe', 'tabtip.exe')
+
+
+def find_client_processes_by_home(home: str) -> list:
+    """
+    PIDs of the client processes running on this Java home (v3.2.0). Never raises.
+
+    The monitor starts every client with JAVA_TOOL_OPTIONS=-Duser.home=<home>,
+    one home per account, so a process carrying exactly that setting in its
+    environment belongs to that account — proof of ownership that does not
+    need a window. Used only to close a client that has no window showing its
+    account (it never finished loading, or never logged in).
+
+    Wine helpers are skipped. On Linux only the Windows programs (*.exe) are
+    returned, never the AppImage around them: its Wine server can be shared
+    with other accounts' clients. The launcher itself is returned only when
+    nothing else is running.
+    """
+    if not home:
+        return []
+    try:
+        import psutil
+    except ImportError:
+        return []
+    want = f'-Duser.home={home}'
+    clients, launchers = [], []
+    for p in psutil.process_iter():
+        try:
+            if p.pid == os.getpid():
+                continue
+            opts = (p.environ().get('JAVA_TOOL_OPTIONS') or '').split()
+            if want not in opts:
+                continue
+            argv = p.cmdline() or [p.name()]
+            exes = [re.split(r'[\\/]', a)[-1].lower() for a in argv[:3]]
+            exes.append((p.name() or '').lower())
+            if any(e in _INFRA_PROCESSES for e in exes):
+                continue
+            if sys.platform != 'win32' and not any(e.endswith('.exe') for e in exes):
+                continue
+            (launchers if 'launcher.exe' in exes else clients).append(p.pid)
+        except Exception:
+            continue      # gone, or not ours to read
+    return clients or launchers
 
 
 def find_account_window_and_pid(account: str) -> 'Optional[dict]':

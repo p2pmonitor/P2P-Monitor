@@ -24,8 +24,10 @@ flow through one manager so every source follows the same rules:
     monitor restart does not forget that an account still needs to relaunch.
 
 Process safety follows the launcher's existing rules: ownership is always
-validated via window title before anything is terminated; nothing is ever
-killed by generic process name; saved PID state is cache, not truth.
+validated before anything is terminated — by window title, or, for a client
+that has no window naming its account, by that account's own home folder;
+nothing is ever killed by generic process name; saved PID state is cache, not
+truth.
 """
 import json
 import queue
@@ -40,7 +42,8 @@ PENDING_FILE = Path.home() / '.p2p_monitor' / 'pending_relaunches.json'
 RETRY_DELAYS_MIN = [5, 10, 20, 30, 60]
 
 # How long to wait for the Script Started confirmation after an attempt.
-CONFIRM_TIMEOUT_SECS = 240          # 4 minutes
+# Covers loading, login and one client restart (v3.2.0; was 4 minutes).
+CONFIRM_TIMEOUT_SECS = 360          # 6 minutes
 
 # If a break starts but its length line never parses, wait at most this long
 # before closing anyway and falling back to a random restart delay.
@@ -69,7 +72,7 @@ class RelaunchManager:
         self._pending  = {}                   # account -> {'phase', 'attempts', 'requested_ts'}
         self._timers   = {}                   # account -> threading.Timer
         self._confirm  = {}                   # account -> threading.Event
-        self._no_retry = set()                # accounts whose client never started the script (v3.1.1)
+        self._no_retry = set()                # accounts that can't log in (banned/locked) — not retried
         self._queue    = queue.Queue()
         self._running  = False
         self._worker   = None
@@ -418,13 +421,10 @@ class RelaunchManager:
             # Started outside our own attempt (manual start, auto-restart…)
             self._clear(account, reason='Script Started detected.')
 
-    def on_script_never_started(self, account):
-        """v3.1.1: the account's client loaded P2P Master AI but never started
-        it (Detuks `--script` not applied — seen on Windows). Retrying would
-        only reopen the same client in a loop, so any pending relaunch for
-        this account is dropped instead (the watcher alerts the user)."""
-        reason = ('the client opened but P2P Master AI never started — not retrying '
-                  '(turn the script on in the client, or /relaunch to try again).')
+    def on_login_impossible(self, account, reason):
+        """The account is banned or locked: retrying can't help, so any
+        pending relaunch is dropped (the watcher alerts the user). Every other
+        failed start is retried (v3.2.0)."""
         phase = self.pending_phase(account)
         if phase == P_LAUNCHING:
             # An attempt is still waiting for confirmation: stop it from
@@ -432,7 +432,13 @@ class RelaunchManager:
             with self._lock:
                 self._no_retry.add(account)
         elif phase:
-            self._clear(account, reason=reason)
+            self._clear(account, reason=f'{reason} — not retrying.')
+
+    def pending_attempts(self, account):
+        """Failed attempts of the pending relaunch, or None without one."""
+        with self._lock:
+            e = self._pending.get(account)
+            return e['attempts'] if e else None
 
     def on_break_started(self, account):
         """Watcher detected a break start. If this account has a relaunch
@@ -560,6 +566,14 @@ class RelaunchManager:
             self._schedule_retry(account)
             return
 
+        # A client without a window naming the account (stuck loading because
+        # the servers are down, or never logged in) is closed first — otherwise
+        # every retry would open one more client (v3.2.0).
+        if not running:
+            from py.launcher import close_unseen_client
+            if close_unseen_client(self._cfg(), account, self._log):
+                time.sleep(10)
+
         # ── Duplicate-launch guard ───────────────────────────────────────────
         # If no window matched but the saved PID is still alive, the client
         # may well be running with discovery failing transiently (observed in
@@ -639,9 +653,8 @@ class RelaunchManager:
             no_retry = account in self._no_retry
             self._no_retry.discard(account)
         if no_retry:
-            self._clear(account, reason='the client opened but P2P Master AI never started — '
-                                        'not retrying (turn the script on in the client, or '
-                                        '/relaunch to try again).')
+            self._clear(account, reason='the account can\'t log in (banned or locked) — '
+                                        'not retrying (/relaunch to try again).')
             return
         with self._lock:
             entry = self._pending.get(account)

@@ -1,7 +1,7 @@
 """
 paint.py — Detuks client window automation for P2P Monitor
 Owns hide/show paint and all click-based interactions.
-All coordinates are offsets from the bottom-left of the BotClient window.
+All coordinates are offsets from the bottom-left of the client window.
 """
 
 import sys
@@ -12,7 +12,7 @@ from py.platform_ops import (find_window_ids_by_name, get_focused_window,
                              is_window_minimized, restore_window,
                              get_window_dpi_scale)
 
-# ── Click offsets from the bottom-left of the Detuks BotClient window ────────
+# ── Click offsets from the bottom-left of the Detuks client window ───────────
 # Measured on Detuks v1.3.17 window captures (import -window) at two window
 # sizes: the P2P Master AI panel is pinned to the bottom-left corner and does
 # not scale with the window, so fixed (x from left, y from bottom) offsets
@@ -307,12 +307,12 @@ def do_force(account, adjustment, amount, log=None, window_lock=None):
 
 
 # ── Script GUI: click Start (v3.0.0) ──────────────────────────────────────────
-# On Detuks, --scriptArgs only picks the profile; P2P Master AI then opens its
+# On Detuks, the start arguments only pick the profile; P2P Master AI then opens its
 # GUI ("P2P Master AI <version>") and waits for Start (Enter does nothing).
 # The window can open anywhere and at any size, so the button is found by
 # colour, not by a fixed offset: Start is the largest solid block of the
 # dark-teal fill below in the GUI capture. The GUI window is only looked up by
-# the PID of the account's own BotClient window, so another account's GUI can
+# the PID of the account's own client window, so another account's GUI can
 # never be clicked.
 START_BTN_RGB      = (0, 65, 71)
 START_BTN_TOL      = 14
@@ -368,7 +368,7 @@ def find_start_button(img, target=START_BTN_RGB, tol=START_BTN_TOL,
 
 def find_start_guis(account):
     """Script GUI windows to click Start on for this account (v3.1.0).
-    Each visible "P2P Master AI x.y" window is matched to the BotClient window
+    Each visible "P2P Master AI x.y" window is matched to the client window
     of the same process:
       1. GUIs on the account's own client (title ends in "- <account>") —
          used if there are any;
@@ -385,7 +385,7 @@ def find_start_guis(account):
     guis = list_script_gui_windows()
     if not guis:
         if not list_client_window_titles():
-            return [], 'no BotClient window found'
+            return [], 'no client window found'
         return [], 'script GUI window not found (already started or not open yet)'
     own, prelogin, other = [], [], 0
     for wid, pid in guis:

@@ -244,6 +244,7 @@ class AccountState:
         self._last_script_line_ts = 0.0   # epoch (wall clock) the last script line was read live
         self._silence_alerted     = False # silence alert sent for the current silence
         self._plugin_load_timer   = None  # threading.Timer: plugin loaded, waiting for the script
+        self._lines_since_plugin  = 0     # log lines since then — none at all = the client hung (v3.2.0)
 
     def should_alert(self, key, threshold, window_sec, dedupe_sec):
         now = time.time()
@@ -1947,7 +1948,7 @@ class LogWatcher:
             return False  # fail safe
 
     # ── Script GUI / Start (v3.0.0) ─────────────────────────────────────────
-    # On Detuks, --scriptArgs only selects the profile: after loading, the
+    # On Detuks, the start arguments only select the profile: after loading, the
     # script opens its GUI and waits for Start. When the log shows the GUI
     # wait, the monitor (if enabled) clicks Start itself after a short grace
     # period (so a human click wins), verifies via "Start button pressed",
@@ -1961,9 +1962,9 @@ class LogWatcher:
     # v3.1.1: a running script logs at least every ~50 s (19 h of real logs);
     # 10 min of silence means the client froze or crashed. Alert only.
     _SILENCE_ALERT_SEC      = 600
-    # v3.1.1: the script starts within seconds of its plugin loading; on some
-    # Windows setups the client's --script is never applied. Alert only.
-    _SCRIPT_LOAD_TIMEOUT_SEC = 180
+    # Client loaded the P2P plugin: time for the login and the script start
+    # (py/client_api.py) before the account is reported as not started.
+    _SCRIPT_LOAD_TIMEOUT_SEC = 240
     # v3.1.1: rotated log parts read back at startup to find the run start.
     _CATCHUP_MAX_ROTATED     = 10
 
@@ -1975,8 +1976,13 @@ class LogWatcher:
 
     def _arm_script_load_check(self, folder, state):
         """Plugin loaded: if P2P Master AI hasn't started within the timeout,
-        alert (Errors) and stop any queued relaunch from retrying."""
+        alert (Errors) with the reason (v3.2.0): the client wrote nothing more
+        at all — it hung while loading, as it does while the game servers are
+        down — or what the client's API reported (login refused, start
+        refused, …). A queued relaunch keeps retrying, and closes this client
+        first; only a banned/locked account is not retried."""
         self._cancel_script_load_check(state)
+        state._lines_since_plugin = 0
 
         def _fire():
             state._plugin_load_timer = None
@@ -1988,21 +1994,30 @@ class LogWatcher:
             state.script_running = False
             state.awaiting_start = False
             mins = self._SCRIPT_LOAD_TIMEOUT_SEC // 60
-            detail = (f'The client opened and loaded P2P Master AI, but the script did not '
-                      f'start within {mins} minutes (a known Detuks issue on some Windows '
-                      f'setups). Turn the script on in the client\'s plugin list. '
-                      f'Not relaunching automatically.')
-            self.log(f'❌ [{folder}] Client opened but P2P Master AI didn\'t start '
-                     f'within {mins} min — turn it on in the client\'s plugin list.')
-            if self.relaunch_mgr is not None:
-                try:
-                    self.relaunch_mgr.on_script_never_started(folder)
-                except Exception as e:
-                    self._dbg(f'[relaunch] on_script_never_started failed for {folder}: {e}')
+            from py.client_api import last_problem
+            why, can_retry = last_problem(folder)
+            # Attempts already failed by a pending relaunch; None = none pending.
+            failed = (self.relaunch_mgr.pending_attempts(folder)
+                      if self.relaunch_mgr is not None else None)
+            if not can_retry and self.relaunch_mgr is not None:
+                self.relaunch_mgr.on_login_impossible(folder, why)
+            if state._lines_since_plugin == 0:
+                title = '⚠ Client stopped loading'
+                why = f'nothing logged for {mins} minutes, the game servers may be down'
+            else:
+                title = "⚠ Client opened but P2P Master AI didn't start"
+                why = why or f'no start seen within {mins} minutes'
+            then = ('Not retrying.' if not can_retry
+                    else 'It will be closed and retried automatically.' if failed is not None
+                    else 'Use /relaunch to try again.')
+            detail = f'{why[0].upper()}{why[1:]}. {then}'
+            self.log(f'❌ [{folder}] {title[2:]} — {why}. {then}')
+            if failed and can_retry:
+                return      # already alerted on the first attempt; retries post their own line
             if self.cfg.get('monitor_errors', True):
                 try:
                     self.handle_event({'type': 'error',
-                                       'value': "⚠ Client opened but P2P Master AI didn't start",
+                                       'value': title,
                                        'activity': detail, 'ts': now_str(),
                                        '_detail': detail, '_task_ctx': ''},
                                       folder, source='live')
@@ -2093,7 +2108,7 @@ class LogWatcher:
             return
         if state._autostart_attempts >= self._AUTOSTART_MAX_ATTEMPTS:
             why = getattr(state, '_autostart_reason', '')
-            if why == 'no BotClient window found':
+            if why == 'no client window found':
                 # The client is gone (closed at the GUI) — nothing to click.
                 state.awaiting_start = False
                 self.log(f"⚪ [{folder}] Script GUI was waiting but no client window is open — "
@@ -2413,6 +2428,7 @@ class LogWatcher:
         for idx, line in enumerate(lines):
             b = strip_prefix(line).strip()
             state._recent_lines.append(line)          # rolling buffer for manual-stop detection
+            state._lines_since_plugin += 1
             _sk = state.slayer_skips.feed(line)
             if _sk:
                 _sk['_line_idx'] = idx

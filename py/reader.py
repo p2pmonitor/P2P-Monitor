@@ -90,7 +90,7 @@ def is_ban_line(stripped_body):
 # Script lifecycle (Detuks). Three distinct moments:
 #   LOADED  "P2P Master AI 0.82 started with profile Default" — the profile is
 #           loaded, then the script opens its GUI and WAITS ("Waiting for GUI
-#           completion"). --scriptArgs only selects the profile; it does not
+#           completion"). The start arguments only select the profile; it does not
 #           auto-start. NOT a "Script Started".
 #   STARTED "Start button pressed" (or the first NEW TASK after LOADED, should
 #           the script ever auto-start). The GUI can be reopened mid-run and

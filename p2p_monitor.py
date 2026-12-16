@@ -17,6 +17,8 @@ File structure:
   py/discord.py           — Embed payloads, post_discord, DiscordRouter, GatewayRunner
   py/screenshot.py        — xdotool, paint hide/show
   py/paint.py             — client window automation, click commands
+  py/launcher.py          — Launch/relaunch backend, account homes
+  py/client_api.py        — Client local API: login + script start
   py/watcher.py           — LogWatcher, AccountState, poll loop, backfill
   ui/monitor_tab.py       — Monitor tab
   ui/status_tab.py        — Status tab
@@ -63,7 +65,7 @@ from ui.settings_tab  import SettingsTab
 # MONO is kept for the raw event log text area and other monospace contexts.
 _SANS_FAMILY = 'Segoe UI' if _plat.system() == 'Windows' else 'DejaVu Sans'
 
-VERSION      = "3.1.3"
+VERSION      = "3.2.0"
 GITHUB_REPO  = "p2pmonitor/P2P-Monitor"
 
 def _is_frozen():

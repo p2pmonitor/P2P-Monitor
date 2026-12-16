@@ -7,8 +7,8 @@ circles, muted dark buttons with colored icon+text, solid-green Add
 Account / Launch Selected, plain inline helper text).
 
 v3.0.0 (Detuks client): config keys launcher_path + launcher_presets.
-Preset fields: account (--jl-account, case-sensitive), script (--script),
-script_profile (--scriptArgs), software_rendering (--software-rendering),
+Preset fields: account (--jl-account, case-sensitive), script,
+script_profile, software_rendering (--software-rendering),
 rl_properties (--rl-properties), custom (extra client args after `--`).
 v2.x DreamBot presets are migrated on load — see
 py.launcher.migrate_launcher_config().
@@ -50,8 +50,20 @@ from py.launcher import (launch_account, relaunch_account, build_command, list_p
                           validate_launcher_path, DEFAULT_SCRIPT, DEFAULT_SCRIPT_PROFILE,
                           account_home, default_homes_root, validate_home,
                           default_main_detuks_folder, DETUKS_DIR_NAME)
+from py.platform_ops import CLIENT_WINDOW_NAMES
 
 _IS_WINDOWS = os.name == 'nt'
+
+
+def _windows_install_dir():
+    """The Detuks client's default install folder on Windows (the folder is
+    named after the client — newest name first), or None if not found."""
+    for name in CLIENT_WINDOW_NAMES:
+        d = os.path.join(os.environ.get('LOCALAPPDATA', ''), name)
+        if os.path.isdir(d):
+            return d
+    return None
+
 
 # Minimum genuine overflow (in px) before a scroll container shows its
 # scrollbar — without this, even a few pixels of rounding/measurement
@@ -290,12 +302,7 @@ class LauncherTab:
             title, types = 'Select Detuks launcher.exe', [('Launcher', '*.exe'), ('All files', '*.*')]
         else:
             title, types = 'Select Detuks Client AppImage', [('AppImage', '*.AppImage'), ('All files', '*')]
-        initial = None
-        if _IS_WINDOWS:
-            # Default Detuks install folder on Windows.
-            d = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'BotClient')
-            if os.path.isdir(d):
-                initial = d
+        initial = _windows_install_dir() if _IS_WINDOWS else None
         path = filedialog.askopenfilename(title=title, filetypes=types,
                                           **({'initialdir': initial} if initial else {}))
         if path:
@@ -674,8 +681,12 @@ class _PresetDialog:
                          'Spaces are fine (passed as one argument).',
                  font=app.SANSS, bg=app.BG2, fg=app.FG2, anchor='w', justify='left',
                  wraplength=520).pack(fill='x', padx=14)
-        row('Script (--script)',          entry, 'script',         DEFAULT_SCRIPT)
-        row('Script profile (--scriptArgs)', entry, 'script_profile', DEFAULT_SCRIPT_PROFILE)
+        row('Script',         entry, 'script',         DEFAULT_SCRIPT)
+        row('Script profile', entry, 'script_profile', DEFAULT_SCRIPT_PROFILE)
+        tk.Label(w, text='Started by the monitor through the client\'s API once the account is '
+                         'logged in — not part of the command below.',
+                 font=app.SANSS, bg=app.BG2, fg=app.FG2, anchor='w', justify='left',
+                 wraplength=520).pack(fill='x', padx=14)
 
         # Checkboxes
         def bool_row(label, key):
@@ -761,7 +772,8 @@ class _PresetDialog:
         if not hasattr(self, '_preview'):
             return  # fields still being built
         p    = self._get_preset()
-        dflt = r'%LOCALAPPDATA%\BotClient\launcher.exe' if _IS_WINDOWS else '/path/to/DetuksClient.AppImage'
+        dflt = (os.path.join(_windows_install_dir() or r'%LOCALAPPDATA%\BotClient', 'launcher.exe')
+                if _IS_WINDOWS else '/path/to/DetuksClient.AppImage')
         path = self.app.cfg.get('launcher_path', '').strip() or dflt
         home = account_home(self.app.cfg, p) if p.get('account') else None
         if hasattr(self, '_home_hint'):

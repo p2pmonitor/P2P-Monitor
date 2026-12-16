@@ -556,7 +556,7 @@ def snap_paint_reference(log=None):
     from py.platform_ops import get_focused_window, list_client_window_titles
     from py.platform_ops import raise_and_focus_window
 
-    # Any visible BotClient window (logged-in or not) — v3.0.0 Detuks titles.
+    # Any visible client window (logged in or not).
     wids = [wid for wid, _title in list_client_window_titles()]
 
     if not wids:
@@ -602,8 +602,8 @@ def take_screenshot(account_name, restore_wid=None, hide_paint=False,
          transients and busy-server search failures; this is the steady-
          state path, so enumeration effectively never runs once a client
          has been resolved once per session.
-      1. PID-first enumeration (trusted PID → its BotClient window).
-      2. Title enumeration fallback (strict BotClient + exact account guard).
+      1. PID-first enumeration (trusted PID → its client window).
+      2. Title enumeration fallback (client title + exact account guard).
     Any successful resolve refreshes both caches. Failures return a
     precise reason (no-match vs timed-out vs stale) instead of a generic
     "no window found".
@@ -631,7 +631,7 @@ def take_screenshot(account_name, restore_wid=None, hide_paint=False,
                 fail_notes.append('cached window stale — cleared')
 
         # ── 1. PID-first path ─────────────────────────────────────────────────
-        # find_windows_for_pid already filters: visible + BotClient title.
+        # find_windows_for_pid already filters: visible + client title.
         # Account name match not required — trusted PID is the ownership signal.
         if target_wid is None:
             pid = get_pid_cb(account_name) if get_pid_cb else None
@@ -661,7 +661,7 @@ def take_screenshot(account_name, restore_wid=None, hide_paint=False,
                 return None, (f"No window found for account: {account_name} "
                               f"({'; '.join(fail_notes)})")
             candidate = wids[0]
-            # Hard guard: 'BotClient - V… - <account>' with the account matching
+            # Hard guard: 'OsRift - V… - <account>' with the account matching
             # EXACTLY (case-sensitive) — platform_ops.title_matches_account.
             confirmed_title = get_window_title(candidate)
             if not title_matches_account(confirmed_title, account_name):

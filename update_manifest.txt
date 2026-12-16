@@ -24,6 +24,7 @@ py/screenshot.py
 py/paint.py
 py/watcher.py
 py/launcher.py
+py/client_api.py
 py/relaunch.py
 py/inferno.py
 py/wom.py

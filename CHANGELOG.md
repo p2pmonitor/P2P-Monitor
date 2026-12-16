@@ -1,5 +1,67 @@
 # Changelog
 
+## v3.2.0
+
+**The client is now called OsRift, and scripts are started through its API.**
+Needs an up-to-date Detuks client.
+
+### Fixed
+
+**1. Screenshots, relaunch, auto-click Start, `/force` and `/train` work again
+after the client's rename.** The client's window is now titled
+`OsRift - V… - <Account>` instead of `BotClient - V… - <Account>`, so the
+monitor no longer found any client window: no screenshots, no Start click, and
+a relaunch could open a second client next to the one already running. Both
+names are recognised. The title's whole format must match, so a browser tab or
+chat window that mentions OsRift is never mistaken for a client.
+
+**2. A client that hangs while loading is closed and retried.** When the game
+servers are down, a relaunched client can stop loading. The monitor took that
+for "the client opened but the script never started" and gave up, leaving the
+account offline until someone noticed. Now it keeps retrying at the usual
+intervals (5, 10, 20, 30, then every 60 minutes) and closes the hung client
+before each retry. Such a client has no window naming its account, so it is
+identified by the account's own home folder — other accounts' clients are never
+touched, and it is refused if two presets share one home. Only a banned or
+locked account is not retried.
+
+### Changed
+
+**1. The script is started through the client's API; `--script` and
+`--scriptArgs` are gone.** The client no longer starts a script before the
+account is logged in. After a launch the monitor now switches on the client's
+**auto login on start**, waits until the account is in game, starts P2P Master
+AI with the preset's profile, and clicks **Start** on its GUI as before. If auto
+login was off until then and doesn't take effect right away, the client is
+restarted once. If the login doesn't happen, the monitor says why and still
+starts the script if someone logs in by hand.
+
+- Auto login belongs to the client's Break Handler, so the monitor switches
+  the Break Handler on — but it never takes a break: its sleep window and
+  **keep logged in** are switched off, and P2P Master AI is started with a
+  Break Handler timer of a year. P2P Master AI keeps taking its own breaks and
+  logs itself back in. These settings are saved in the account's client; if you
+  use the Break Handler's sleep window for another plugin on the same account,
+  it is switched off too.
+- The API only listens on this computer and is protected by a new random token
+  for every launch, which is never logged or saved.
+- The command shown in the Launcher tab only opens the client; the login and
+  the script start are done by the monitor.
+
+**2. Failed starts say why** (login refused, start refused, script not
+installed, client too old, …) in the Event Log and the Errors channel. During
+retries the Errors channel is alerted once, not on every attempt.
+
+**3. A relaunch has 6 minutes to start the script** (was 4), to cover the login
+and the possible client restart.
+
+### Files
+
+New `py/client_api.py`. Changed: `py/platform_ops.py`, `py/launcher.py`,
+`py/relaunch.py`, `py/watcher.py`, `py/screenshot.py`, `py/paint.py`,
+`py/reader.py` (comment), `ui/launcher_tab.py`, `p2p_monitor.py`,
+`install.sh`, `update_manifest.txt`, `README.md`.
+
 ## v3.1.3
 
 ### Fixed

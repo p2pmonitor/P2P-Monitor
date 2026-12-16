@@ -6,6 +6,8 @@ Runs on **Linux** (Debian/Ubuntu) and **Windows 10/11**. Requires the Detuks cli
 
 > **v3.0.0 — moved from DreamBot to the Detuks client.** DreamBot is no longer supported. See [CHANGELOG.md](CHANGELOG.md) for what changed and what is migrated automatically.
 
+> **v3.2.0 — the client is now called OsRift.** Its window was renamed from BotClient to OsRift; both names work. The monitor now logs the account in and starts the script through the client's local API instead of `--script`, so an up-to-date Detuks client is required. See [Script Start setup](#script-start-setup).
+
 > **v3.1.0 — every account gets its own Detuks home.** Each account **launched by the monitor** gets its own Java home folder — and with it its own client settings, script profiles and `client.log` — so any number of accounts are tracked exactly, just like on DreamBot. The first launch copies your existing Detuks folder into the new home, so nothing has to be set up again. See [Account homes](#account-homes).
 
 ---
@@ -29,25 +31,27 @@ Go to the [**Releases**](https://github.com/p2pmonitor/P2P-Monitor/releases/late
 
 ### Account monitoring
 - **One log per account:** each account the monitor launches writes its own `client.log` under `<homes folder>/<account>/.detuksosrs/logs/` (and rotated `client_YYYY-MM-DD.N.log` parts) — tasks, pings, screenshots, stops and relaunches are tracked per account, for any number of accounts
-- Only accounts launched by the monitor are tracked (Launcher tab, `/launch`, `/relaunch`, auto restart, or the copied command)
+- Only accounts launched by the monitor are tracked (Launcher tab, `/launch`, `/relaunch`, auto restart, or the copied command — which tracks the account but does not start the script)
 - Detects account status: 🟢 Logged In, 🟡 Starting..., 🟡 Waiting for Start, 🟡 On Break, 🔴 Offline
 - **Script start:** on Detuks, P2P Master AI opens its settings GUI after loading and waits for **Start**. The monitor shows 🟡 Waiting for Start and only posts *Script Started* when the run really begins (Start pressed, or the first task if the script starts on its own)
-- **Auto-click Start** (on by default): about 10 seconds after the GUI opens, the monitor finds the Start button by its colour and clicks it, then restores your focus. It clicks the GUI on that account's own client, or — since the script only logs in after Start — on a client that has not logged in yet; never a GUI on a client logged in as another account. It retries once; if the script still hasn't started, an alert goes to the Errors channel
+- **Auto-click Start** (on by default): about 10 seconds after the GUI opens, the monitor finds the Start button by its colour and clicks it, then restores your focus. It clicks the GUI on that account's own client, or on a client that has not logged in yet; never a GUI on a client logged in as another account. It retries once; if the script still hasn't started, an alert goes to the Errors channel
 - Tracks current task, activity, location, planned task duration, uptime (since the current script run started), and break time
 - Log rotation is followed live — lines written just before a rotation are recovered from the rotated file, not lost
 - Accounts are picked up automatically as they are launched — the monitor can be started before any client
 
 ### Launcher and relaunching (Detuks CLI)
-- Launcher tab stores per-account presets for the Detuks CLI: the AppImage on Linux, `launcher.exe` on Windows, both run as `launch --jl-account <Account> -- --script "P2P Master AI" --scriptArgs <Profile>`
+- Launcher tab stores per-account presets for the Detuks CLI: the AppImage on Linux, `launcher.exe` on Windows, both run as `launch --jl-account <Account>`
+- **Login and script start through the client's local API:** after a launch the monitor switches on the client's auto login, waits until the account is in game, then starts P2P Master AI with the preset's profile. If that fails, the reason is shown in the Event Log and the Errors channel
 - `/launch <account>` starts a client only if that account is not already open
 - `/launch all` starts all configured presets that are currently closed and skips already-open clients
 - `/relaunch <account>` restarts that account's client — if **Respect breaks** is enabled and the client is running, the relaunch is queued and executes during the account's own break window (closed at break start, relaunched at break end) instead of interrupting an active session; with the setting off it restarts immediately
 - `/relaunch all` restarts all configured launcher presets one at a time, each account following its own break/retry state independently
 - Relaunch success is confirmed by the script's start message, never by process spawn alone; unconfirmed attempts retry automatically with increasing delays (5/10/20/30, capped at 60 minutes), and pending relaunches are remembered across monitor restarts
+- A client that hangs while loading (e.g. the game servers are down) or never logs in is closed before the next attempt; a banned or locked account is not retried
 - Client window position/size is captured before closing and persisted per account, so it is restored even when the relaunch happens much later (break-end relaunch, retry, or after the monitor itself restarted) — best-effort, never blocks the relaunch if it fails
-- Launcher command preview shows the exact command that will be used, quoted correctly for your platform (copy-pasteable) — including the account's home setting
+- Launcher command preview shows the launch command, quoted correctly for your platform (copy-pasteable) — including the account's home setting. Run by hand it only opens the client; the monitor does the login and script start for clients it launches itself
 - **Launcher errors are shown in the Event Log.** If the Detuks launcher refuses a launch (e.g. an account name it doesn't know — names are case-sensitive), its error is posted as `❌ [account] Launcher exited with code N: <error>`; the full output is kept in `~/.p2p_monitor/launcher_output/<account>.log`
-- Client windows are matched by their exact title `BotClient - V… - <Account>` (case-sensitive) — a client that has not logged in yet, or any other window, can never be closed by a relaunch
+- Client windows are matched by their exact title `OsRift - V… - <Account>` (or the older `BotClient - V… - <Account>`), case-sensitive. A client without such a window (stuck loading, or not logged in) is only closed if it runs on that account's own home folder — any other client can never be closed by a relaunch
 
 ### Auto restart after Script Stopped
 - Optional auto-restart when **the script stops itself** (e.g. a login timeout). The monitor tells who stopped it from the log: a stop you make by hand (switching the script off or closing the client) is never auto-restarted, and a script update reload is left to the client, which loads the new version itself
@@ -207,39 +211,41 @@ The Launcher tab is used by `/launch`, `/relaunch`, and auto-restart after a scr
 | Field | What to enter |
 |---|---|
 | `Account (--jl-account)` | The account's display name **exactly** as saved in the Detuks launcher — **case-sensitive** (`MyAccount` ≠ `myaccount`). Spaces are fine; enter it without quotes |
-| `Script (--script)` | `P2P Master AI` |
-| `Script profile (--scriptArgs)` | Your P2P Master AI profile, e.g. `Default`. The script still opens its GUI and waits for Start — the monitor clicks it for you (see below) |
+| `Script` | `P2P Master AI` |
+| `Script profile` | Your P2P Master AI profile, e.g. `Default`. The script still opens its GUI and waits for Start — the monitor clicks it for you (see below) |
 | `--software-rendering` | Optional — force software rendering |
 | `Settings file (--rl-properties)` | Optional — a specific `settings.properties` for this account (by default the account's home has its own copy of yours) |
 | `Home folder (optional)` | Overrides `<homes folder>/<account>` (no spaces) |
 | `Custom client args` | Optional — extra client arguments (passed after `--`) |
 
-The resulting command (without the account's home setting), which you can also run yourself to test:
+The resulting command (without the account's home setting), which you can also run yourself to check that the client opens with the right account:
 
 ```bash
 # Linux
-./DetuksClient.AppImage launch --jl-account "MyAccount" -- --script "P2P Master AI" --scriptArgs "Default"
+./DetuksClient.AppImage launch --jl-account "MyAccount"
 ```
 ```powershell
 # Windows (PowerShell)
-& "$env:LOCALAPPDATA\BotClient\launcher.exe" launch --jl-account "MyAccount" -- --script "P2P Master AI" --scriptArgs "Default"
+& "$env:LOCALAPPDATA\BotClient\launcher.exe" launch --jl-account "MyAccount"
 ```
 ```bat
 :: Windows (Command Prompt)
-"%LOCALAPPDATA%\BotClient\launcher.exe" launch --jl-account "MyAccount" -- --script "P2P Master AI" --scriptArgs "Default"
+"%LOCALAPPDATA%\BotClient\launcher.exe" launch --jl-account "MyAccount"
 ```
 
 Options before `--` go to the launcher; everything after `--` goes to the client. Quote names that contain spaces when typing the command yourself — the monitor passes them correctly on its own.
 
-The monitor prefixes it with the account's home setting — the preview shows the exact command, e.g.:
+For its own launches the monitor adds `--api-port 0 --api-info-file <home>/client-api.json`, which lets it log in and start the script (see [Script Start setup](#script-start-setup)).
+
+The monitor prefixes it with the account's home setting — the preview includes it, e.g.:
 
 ```bash
 # Linux
-JAVA_TOOL_OPTIONS=-Duser.home=/home/<you>/DetuksHomes/MyAccount ./DetuksClient.AppImage launch --jl-account "MyAccount" -- --script "P2P Master AI" --scriptArgs "Default"
+JAVA_TOOL_OPTIONS=-Duser.home=/home/<you>/DetuksHomes/MyAccount ./DetuksClient.AppImage launch --jl-account "MyAccount"
 ```
 ```bat
 :: Windows (Command Prompt)
-set "JAVA_TOOL_OPTIONS=-Duser.home=C:\Users\<you>\DetuksHomes\MyAccount" && "%LOCALAPPDATA%\BotClient\launcher.exe" launch --jl-account "MyAccount" -- --script "P2P Master AI" --scriptArgs "Default"
+set "JAVA_TOOL_OPTIONS=-Duser.home=C:\Users\<you>\DetuksHomes\MyAccount" && "%LOCALAPPDATA%\BotClient\launcher.exe" launch --jl-account "MyAccount"
 ```
 
 Presets from v2.x (DreamBot) are converted automatically on first start: the old **Params** value becomes the **Script profile**; proxy, memory, covert, fresh/nofresh, menu manipulation, no-click-walk, world and custom args are removed (DreamBot-only).
@@ -262,10 +268,18 @@ Confirm the client closes, reopens, and starts the script again without manual c
 Auto restart is configured in Settings → Restarts & Start → Auto Restart.
 
 ### Script Start setup
-On Detuks, `--scriptArgs <Profile>` selects the profile, but P2P Master AI still opens its GUI and waits for **Start** (Enter does nothing). With **Settings → Restarts & Start → Auto-click Start** on (the default), the monitor:
+The client only starts a script once the account is logged in. After each launch the monitor does this through the client's local API:
+
+1. switches on the client's **auto login on start** and the Break Handler it belongs to. The Break Handler never takes a break itself: its sleep window and *keep logged in* are switched off and its timer for P2P Master AI is set to a year, so only P2P Master AI's own breaks happen,
+2. waits until the account is in game. If auto login had been off until now and doesn't take effect right away, the client is restarted once,
+3. starts P2P Master AI with the preset's **Script profile**.
+
+If the account doesn't log in, the Event Log says why; log in by hand within an hour and the script is still started for you. Once the script runs, it handles breaks and logging back in itself. Accounts must be launched by the monitor (Launcher tab, `/launch`, `/relaunch` or auto restart), and the monitor must stay open until the script has started.
+
+P2P Master AI then opens its GUI and waits for **Start** (Enter does nothing). With **Settings → Restarts & Start → Auto-click Start** on (the default), the monitor:
 
 1. waits about 10 seconds after the log shows `Waiting for GUI completion` (a click you make yourself wins),
-2. finds the `P2P Master AI <version>` window owned by the **same process** as that account's `BotClient` window — another account's GUI is never touched,
+2. finds the `P2P Master AI <version>` window owned by the **same process** as that account's client window — another account's GUI is never touched,
 3. locates the Start button by its colour (works wherever the window opens and at any size), clicks it, and restores the window you were using,
 4. confirms via `Start button pressed`, retries once, then posts **⏸ Waiting for Start — needs a click** to the Errors channel.
 
